@@ -868,15 +868,32 @@ async function handleAuthSubmit(e) {
     e.preventDefault();
     const email = document.getElementById("auth-email").value.trim();
     const pass = document.getElementById("auth-password").value;
+    const errEl = document.getElementById("auth-error");
+    errEl.classList.add("hidden");
+
     try {
         if (state.auth.isRegisterMode) {
-            const snap = await db.collection("users").get();
             const cred = await auth.createUserWithEmailAndPassword(email, pass);
-            await db.collection("users").doc(cred.user.uid).set({ email, displayName: document.getElementById("auth-username").value.trim() || email.split("@")[0], color: "#3b82f6", approved: snap.empty, isAdmin: snap.empty, createdAt: firebase.firestore.FieldValue.serverTimestamp() });
-            showToast(snap.empty ? "Registered! Admin granted." : "Registered! Pending greenlight.");
-        } else { await auth.signInWithEmailAndPassword(email, pass); showToast("Signed in"); }
-        toggleModal('auth-modal', false);
-    } catch (err) { const errEl = document.getElementById("auth-error"); errEl.innerText = err.message; errEl.classList.remove("hidden"); }
+            const snap = await db.collection("users").get();
+            const isFirstUser = snap.empty;
+            await db.collection("users").doc(cred.user.uid).set({
+                email,
+                displayName: document.getElementById("auth-username").value.trim() || email.split("@")[0],
+                color: "#3b82f6",
+                approved: isFirstUser,
+                isAdmin: isFirstUser,
+                createdAt: firebase.firestore.FieldValue.serverTimestamp()
+            });
+            showToast(isFirstUser ? "Registered! Admin granted." : "Registered! Pending greenlight.");
+        } else {
+            await auth.signInWithEmailAndPassword(email, pass);
+            showToast("Signed in");
+        }
+        toggleModal("auth-modal", false);
+    } catch (err) {
+        errEl.innerText = err.message;
+        errEl.classList.remove("hidden");
+    }
 }
 function handleSignOut() { removeUserPresence(); auth.signOut(); hideProfileDropdown(); showToast("Signed out"); }
 

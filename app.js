@@ -103,15 +103,16 @@ function toggleModal(modalId, show) {
     else modal.classList.add("hidden");
 }
 
-// Modal Trigger Wrappers (Sets up state before opening)
-function openAuthModal() {
-    state.auth.isRegisterMode = false;
-    document.getElementById("auth-modal-title").innerText = "Sign In";
-    document.getElementById("username-group").classList.add("hidden");
-    document.getElementById("auth-submit-btn").innerText = "Sign In";
-    document.getElementById("auth-toggle-btn").innerText = "Switch to Register";
+function openAuthModal(isRegister = false) {
+    state.auth.isRegisterMode = Boolean(isRegister);
+    const registering = state.auth.isRegisterMode;
+
+    document.getElementById("auth-modal-title").innerText = registering ? "Register" : "Sign In";
+    document.getElementById("username-group").classList.toggle("hidden", !registering);
+    document.getElementById("auth-submit-btn").innerText = registering ? "Register" : "Sign In";
+    document.getElementById("auth-toggle-btn").innerText = registering ? "Switch to Sign In" : "Switch to Register";
     document.getElementById("auth-error").classList.add("hidden");
-    toggleModal('auth-modal', true);
+    toggleModal("auth-modal", true);
 }
 
 function openProfileModal() {
@@ -852,7 +853,17 @@ function toggleCollapseAll() { state.data.expandedNodeIds.clear(); renderTree();
 function handleSearchInput() { state.ui.searchQuery = document.getElementById("search-input").value; renderTree(); }
 
 // Auth & Admin Actions
-function toggleAuthMode() { state.auth.isRegisterMode = !state.auth.isRegisterMode; openAuthModal(); }
+function toggleAuthMode() {
+    state.auth.isRegisterMode = !state.auth.isRegisterMode;
+    const registering = state.auth.isRegisterMode;
+
+    document.getElementById("auth-modal-title").innerText = registering ? "Register" : "Sign In";
+    document.getElementById("username-group").classList.toggle("hidden", !registering);
+    document.getElementById("auth-submit-btn").innerText = registering ? "Register" : "Sign In";
+    document.getElementById("auth-toggle-btn").innerText = registering ? "Switch to Sign In" : "Switch to Register";
+    document.getElementById("auth-error").classList.add("hidden");
+}
+
 async function handleAuthSubmit(e) {
     e.preventDefault();
     const email = document.getElementById("auth-email").value.trim();

@@ -916,3 +916,385 @@ function isDescendant(pId, cId) { let curr = state.data.items.find(i => i.id ===
 
 // Remaining UI logic (Aliases, Tags, Commands) removed for brevity but structurally identical to originals.
 // Simply copy your `commitNewAlias`, `applySlashCommand`, etc., into this file.
+
+// --- Popups: Slash Commands & Wikilinks ---
+function hideSlashPopup() {
+    const popup = document.getElementById("slash-popup");
+    if (popup) popup.classList.add("hidden");
+}
+
+function hideWikilinkPopup() {
+    const popup = document.getElementById("wikilink-popup");
+    if (popup) popup.classList.add("hidden");
+}
+
+function handleEditorKeyup(e) {
+    if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
+    const textarea = document.getElementById("item-content");
+    const slashPopup = document.getElementById("slash-popup");
+    const wikiPopup = document.getElementById("wikilink-popup");
+    if (!textarea || !slashPopup || !wikiPopup) return;
+
+    if (e.key === "Escape") {
+        hideSlashPopup();
+        hideWikilinkPopup();
+        return;
+    }
+
+    const pos = textarea.selectionStart;
+    const textBefore = textarea.value.slice(0, pos);
+
+    // Check for '/' slash command at start of line or after whitespace
+    const slashMatch = textBefore.match(/(?:^|\s)(\/[a-zA-Z0-9]*)$/);
+    if (slashMatch) {
+        const query = slashMatch[1].toLowerCase();
+        const matches = SLASH_COMMANDS.filter(c =>
+            c.cmd.toLowerCase().startsWith(query) || c.label.toLowerCase().includes(query.slice(1))
+        );
+        hideWikilinkPopup();
+        if (matches.length > 0) {
+            slashPopup.innerHTML = matches.map(m =>
+                `<div class="popup-item" onclick="event.stopPropagation(); applySlashCommand('${escapeHtmlAttr(m.cmd)}')"><strong>${escapeHtml(m.cmd)}</strong> — ${escapeHtml(m.label)}</div>`
+            ).join("");
+            slashPopup.classList.remove("hidden");
+            return;
+        }
+    }
+    hideSlashPopup();
+
+    // Check for '[[' wikilink
+    const wikiMatch = textBefore.match(/\[\[([^\]]*)$/);
+    if (wikiMatch) {
+        const query = wikiMatch[1].trim().toLowerCase();
+        const pages = state.data.items.filter(i =>
+            i.type === "page" && (
+                !query ||
+                i.title.toLowerCase().includes(query) ||
+                (i.aliases || []).some(a => a.toLowerCase().includes(query))
+            )
+        );
+        if (pages.length > 0) {
+            wikiPopup.innerHTML = pages.slice(0, 8).map(p =>
+                `<div class="popup-item" onclick="event.stopPropagation(); insertWikilink('${escapeHtmlAttr(p.title)}')">${escapeHtml(p.title)}</div>`
+            ).join("");
+            wikiPopup.classList.remove("hidden");
+            return;
+        }
+    }
+    hideWikilinkPopup();
+}
+
+function applySlashCommand(cmdStr) {
+    const cmdObj = SLASH_COMMANDS.find(c => c.cmd === cmdStr);
+    const textarea = document.getElementById("item-content");
+    hideSlashPopup();
+    if (!cmdObj || !textarea) return;
+
+    const pos = textarea.selectionStart;
+    const before = textarea.value.slice(0, pos);
+    const after = textarea.value.slice(pos);
+    const replacedBefore = before.replace(/\/[a-zA-Z0-9]*$/, cmdObj.snippet);
+
+    textarea.value = replacedBefore + after;
+    const newCursor = replacedBefore.length;
+    textarea.focus();
+    textarea.setSelectionRange(newCursor, newCursor);
+    handleEditorInput();
+}
+
+function insertWikilink(title) {
+    const textarea = document.getElementById("item-content");
+    hideWikilinkPopup();
+    if (!textarea) return;
+
+    const pos = textarea.selectionStart;
+    const before = textarea.value.slice(0, pos);
+    const after = textarea.value.slice(pos);
+    const insertion = `[[${title}]]`;
+    const replacedBefore = before.replace(/\[\[[^\]]*$/, insertion);
+
+    textarea.value = replacedBefore + after;
+    const newCursor = replacedBefore.length;
+    textarea.focus();
+    textarea.setSelectionRange(newCursor, newCursor);
+    handleEditorInput();
+}
+
+// --- Aliases ---
+function showAddAliasInput() {
+    if (!state.auth.profile?.approved || !state.data.activeItemId) return;
+    const btn = document.getElementById("add-alias-btn");
+    const input = document.getElementById("add-alias-input");
+    if (!input) return;
+    if (btn) btn.classList.add("hidden");
+    input.value = "";
+    input.classList.remove("hidden");
+    input.focus();
+}
+
+function handleAliasInputKey(e) {
+    if (e.key === "Enter") {
+        e.preventDefault();
+        commitNewAlias();
+    } else if (e.key === "Escape") {
+        const btn = document.getElementById("add-alias-btn");
+        const input = document.getElementById("add-alias-input");
+        if (input) { input.value = ""; input.classList.add("hidden"); }
+        if (btn) btn.classList.remove("hidden");
+    }
+}
+
+async function commitNewAlias() {
+    const btn = document.getElementById("add-alias-btn");
+    const input = document.getElementById("add-alias-input");
+    if (!input) return;
+
+    const raw = input.value.trim();
+    input.value = "";
+    input.classList.add("hidden");
+    if (btn) btn.classList.remove("hidden");
+
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!raw || !item || !state.auth.profile?.approved) return;
+
+    const nextAliases = Array.from(new Set([...(item.aliases || []), raw]));
+    item.aliases = nextAliases;
+    renderTagAndAliasChips(item, state.ui.currentMode === "edit");
+
+    try {
+        await api.updatePage(item.id, { aliases: nextAliases });
+        showToast("Alias added");
+    } catch (e) {
+        showToast("Error saving alias");
+    }
+}
+
+async function removeAliasChip(idx) {
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!item || !state.auth.profile?.approved) return;
+
+    const nextAliases = (item.aliases || []).filter((_, i) => i !== idx);
+    item.aliases = nextAliases;
+    renderTagAndAliasChips(item, state.ui.currentMode === "edit");
+
+    try {
+        await api.updatePage(item.id, { aliases: nextAliases });
+    } catch (e) {
+        showToast("Error removing alias");
+    }
+}
+
+// --- Tags ---
+function showAddTagInput() {
+    if (!state.auth.profile?.approved || !state.data.activeItemId) return;
+    const btn = document.getElementById("add-tag-btn");
+    const input = document.getElementById("add-tag-input");
+    if (!input) return;
+    if (btn) btn.classList.add("hidden");
+    input.value = "";
+    input.classList.remove("hidden");
+    input.focus();
+    handleTagAutocomplete();
+}
+
+function handleTagAutocomplete() {
+    const input = document.getElementById("add-tag-input");
+    const popup = document.getElementById("tag-autocomplete-popup");
+    if (!input || !popup) return;
+
+    const query = input.value.trim().replace(/^#/, "").toLowerCase();
+    const allTags = new Set();
+    state.data.items.forEach(item => {
+        (item.tags || []).forEach(t => allTags.add(t));
+    });
+
+    const suggestions = Array.from(allTags).filter(t => !query || t.toLowerCase().includes(query));
+    if (suggestions.length === 0) {
+        popup.classList.add("hidden");
+        return;
+    }
+
+    popup.innerHTML = suggestions.slice(0, 8).map(tag =>
+        `<div class="popup-item" onmousedown="event.preventDefault()" onclick="event.stopPropagation(); selectAutocompleteTag('${escapeHtmlAttr(tag)}')">#${escapeHtml(tag)}</div>`
+    ).join("");
+    popup.classList.remove("hidden");
+}
+
+function selectAutocompleteTag(tag) {
+    const input = document.getElementById("add-tag-input");
+    if (input) input.value = tag;
+    commitNewTag();
+}
+
+function handleTagInputKey(e) {
+    if (e.key === "Enter" || e.key === ",") {
+        e.preventDefault();
+        commitNewTag();
+    } else if (e.key === "Escape") {
+        const btn = document.getElementById("add-tag-btn");
+        const input = document.getElementById("add-tag-input");
+        const popup = document.getElementById("tag-autocomplete-popup");
+        if (popup) popup.classList.add("hidden");
+        if (input) { input.value = ""; input.classList.add("hidden"); }
+        if (btn) btn.classList.remove("hidden");
+    }
+}
+
+async function commitNewTag() {
+    const btn = document.getElementById("add-tag-btn");
+    const input = document.getElementById("add-tag-input");
+    const popup = document.getElementById("tag-autocomplete-popup");
+    if (!input) return;
+
+    const cleanTag = input.value.trim().replace(/^#+/, "").replace(/\s+/g, "-");
+    input.value = "";
+    input.classList.add("hidden");
+    if (popup) popup.classList.add("hidden");
+    if (btn) btn.classList.remove("hidden");
+
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!cleanTag || !item || !state.auth.profile?.approved) return;
+
+    const nextTags = Array.from(new Set([...(item.tags || []), cleanTag]));
+    item.tags = nextTags;
+    renderTagAndAliasChips(item, state.ui.currentMode === "edit");
+
+    try {
+        await api.updatePage(item.id, { tags: nextTags });
+        showToast(`Added #${cleanTag}`);
+    } catch (e) {
+        showToast("Error saving tag");
+    }
+}
+
+async function removeTagChip(idx) {
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!item || !state.auth.profile?.approved) return;
+
+    const nextTags = (item.tags || []).filter((_, i) => i !== idx);
+    item.tags = nextTags;
+    renderTagAndAliasChips(item, state.ui.currentMode === "edit");
+
+    try {
+        await api.updatePage(item.id, { tags: nextTags });
+    } catch (e) {
+        showToast("Error removing tag");
+    }
+}
+
+function handleTagDragStart(e, idx) {
+    state.drag.draggedTagIdx = idx;
+    state.drag.draggedItemId = null;
+    e.dataTransfer.setData("text/plain", String(idx));
+}
+
+async function handleTagDrop(e, targetIdx) {
+    e.preventDefault();
+    const fromIdx = state.drag.draggedTagIdx;
+    state.drag.draggedTagIdx = null;
+    if (fromIdx === null || fromIdx === targetIdx) return;
+
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!item || !state.auth.profile?.approved) return;
+
+    const nextTags = [...(item.tags || [])];
+    const [moved] = nextTags.splice(fromIdx, 1);
+    nextTags.splice(targetIdx, 0, moved);
+    item.tags = nextTags;
+    renderTagAndAliasChips(item, state.ui.currentMode === "edit");
+
+    try {
+        await api.updatePage(item.id, { tags: nextTags });
+    } catch (e) {
+        showToast("Error reordering tags");
+    }
+}
+
+// --- Checklist & Page Reference Helpers ---
+async function toggleChecklistLine(lineIdx, markChecked) {
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!item || !state.auth.profile?.approved) return;
+
+    const lines = (item.content || "").split("\n");
+    if (lineIdx < 0 || lineIdx >= lines.length) return;
+
+    lines[lineIdx] = markChecked
+        ? lines[lineIdx].replace(/\[ \]/, "[x]")
+        : lines[lineIdx].replace(/\[x\]/i, "[ ]");
+
+    const updatedContent = lines.join("\n");
+    item.content = updatedContent;
+    renderFormattedView(updatedContent);
+
+    try {
+        await api.updatePage(item.id, { content: updatedContent });
+    } catch (e) {
+        showToast("Error updating checklist");
+    }
+}
+
+function handleRefAutocomplete() {
+    const input = document.getElementById("ref-target-input");
+    const popup = document.getElementById("ref-autocomplete-popup");
+    if (!input || !popup) return;
+
+    const query = input.value.trim().toLowerCase();
+    state.data.refTargetPageId = null;
+
+    const pages = state.data.items.filter(i =>
+        i.type === "page" && (!query || i.title.toLowerCase().includes(query))
+    );
+    if (pages.length === 0) {
+        popup.classList.add("hidden");
+        return;
+    }
+
+    popup.innerHTML = pages.slice(0, 8).map(p =>
+        `<div class="popup-item" onclick="selectRefTarget('${escapeHtmlAttr(p.id)}', '${escapeHtmlAttr(p.title)}')">${escapeHtml(p.title)}</div>`
+    ).join("");
+    popup.classList.remove("hidden");
+}
+
+function selectRefTarget(id, title) {
+    state.data.refTargetPageId = id;
+    const input = document.getElementById("ref-target-input");
+    const popup = document.getElementById("ref-autocomplete-popup");
+    if (input) input.value = title;
+    if (popup) popup.classList.add("hidden");
+}
+
+async function savePageReference() {
+    if (!state.auth.profile?.approved) return showToast("Account pending approval.");
+    const targetInput = document.getElementById("ref-target-input");
+    const aliasInput = document.getElementById("ref-alias-input");
+    const targetTitle = targetInput ? targetInput.value.trim() : "";
+    const targetPage = state.data.items.find(i => i.id === state.data.refTargetPageId) ||
+        state.data.items.find(i => i.type === "page" && i.title.toLowerCase() === targetTitle.toLowerCase());
+
+    if (!targetPage) return showToast("Select a valid target page.");
+
+    const parentId = state.ui.modalTargetId || null;
+    const siblings = state.data.items.filter(i => i.parentId === parentId);
+    const order = siblings.length > 0 ? Math.max(...siblings.map(s => s.order)) + 1 : 0;
+    const shortcutTitle = (aliasInput && aliasInput.value.trim()) ? aliasInput.value.trim() : targetPage.title;
+
+    try {
+        await api.addPage({
+            title: shortcutTitle,
+            content: "",
+            tags: [],
+            aliases: [],
+            type: "shortcut",
+            icon: "↗",
+            color: targetPage.color || null,
+            parentId,
+            order,
+            targetId: targetPage.id
+        });
+        if (parentId) state.data.expandedNodeIds.add(parentId);
+        toggleModal("reference-modal", false);
+        showToast("Page reference created");
+    } catch (e) {
+        showToast("Error creating reference");
+    }
+}

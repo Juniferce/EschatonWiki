@@ -291,13 +291,42 @@ function initPagesRealtimeListener() {
     });
 }
 
+// Safe upsert for user docs
+api.updateUser = async (uid, data) => {
+    return db.collection("users").doc(uid).set(data, { merge: true });
+};
+
 function initUsersRealtimeListener() {
-    db.collection("users").onSnapshot(snapshot => {
-        const users = [];
-        snapshot.forEach(doc => users.push({ uid: doc.id, ...doc.data() }));
-        renderAdminTable(users);
-    });
+    db.collection("users").onSnapshot(
+        snapshot => {
+            const users = [];
+            snapshot.forEach(doc => users.push({ uid: doc.id, ...doc.data() }));
+            renderAdminTable(users);
+        },
+        err => {
+            console.error("Users listener error:", err);
+            const tb = document.getElementById("admin-user-rows");
+            if (tb) {
+                tb.innerHTML = `<tr><td colspan="5" style="text-align:center; color:#c53030;">Unable to load users (${escapeHtml(err.message)}). Sign in as an Admin and check Firestore rules.</td></tr>`;
+            }
+        }
+    );
 }
+
+async function toggleUserField(uid, field, nextValue) {
+    if (!state.auth.profile?.isAdmin) {
+        return showToast("Only Admins can change approval or admin roles.");
+    }
+    try {
+        await api.updateUser(uid, { [field]: Boolean(nextValue) });
+        showToast(`Updated ${field === "isAdmin" ? "admin role" : "approval status"}`);
+    } catch (e) {
+        console.error("Failed to update user:", e);
+        showToast(`Error updating user: ${e.message}`);
+    }
+}
+
+
 
 function initPresenceRealtimeListener() {
     db.collection("presence").onSnapshot(snapshot => {
@@ -906,8 +935,43 @@ async function handleProfileSubmit(e) {
 function setProfilePresetColor(hex) { document.getElementById("profile-color-input").value = hex; }
 
 function renderAdminTable(users) {
-    const tb = document.getElementById("admin-user-rows"); if (!tb) return;
-    tb.innerHTML = users.length ? users.map(u => `<tr><td><strong>${escapeHtml(u.displayName || u.email.split('@')[0])}</strong></td><td>${escapeHtml(u.email || u.uid)}</td><td>${u.isAdmin ? 'Admin' : 'Player'}</td><td><span class="status-badge ${u.approved ? 'status-approved' : 'status-pending'}">${u.approved ? 'APPROVED' : 'PENDING'}</span></td><td><button onclick="api.updateUser('${u.uid}', {approved: ${!u.approved}})">${u.approved ? 'Revoke Access' : 'Approve'}</button></td></tr>`).join('') : `<tr><td colspan="5" style="text-align:center; color:#888;">No users found.</td></tr>`;
+    const tb = document.getElementById("admin-user-rows");
+    if (!tb) return;
+
+    if (!users || users.length === 0) {
+        tb.innerHTML = `<tr><td colspan="5" style="text-align:center; color:#888;">No user accounts found in Firestore yet.</td></tr>`;
+        return;
+    }
+
+    const canManage = Boolean(state.auth.profile?.isAdmin);
+
+    tb.innerHTML = users.map(u => {
+        const displayName = u.displayName || (u.email ? u.email.split("@")[0] : u.uid);
+        const isApproved = Boolean(u.approved);
+        const isAdmin = Boolean(u.isAdmin);
+        const isSelf = state.auth.user && u.uid === state.auth.user.uid;
+
+        return `
+            <tr>
+                <td><strong>${escapeHtml(displayName)}</strong></td>
+                <td>${escapeHtml(u.email || u.uid)}</td>
+                <td>${isAdmin ? "Admin" : "Player"}</td>
+                <td>
+                    <span class="status-badge ${isApproved ? "status-approved" : "status-pending"}">
+                        ${isApproved ? "APPROVED" : "PENDING"}
+                    </span>
+                </td>
+                <td style="display: flex; gap: 6px; flex-wrap: wrap;">
+                    <button ${!canManage ? "disabled" : ""} onclick="toggleUserField('${escapeHtmlAttr(u.uid)}', 'approved', ${!isApproved})">
+                        ${isApproved ? "Revoke Access" : "Approve"}
+                    </button>
+                    <button ${!canManage || isSelf ? "disabled" : ""} onclick="toggleUserField('${escapeHtmlAttr(u.uid)}', 'isAdmin', ${!isAdmin})">
+                        ${isAdmin ? "Remove Admin" : "Make Admin"}
+                    </button>
+                </td>
+            </tr>
+        `;
+    }).join("");
 }
 
 // Tree Drag & Drop Logic (Fully retained complex logic mappings)

@@ -1015,6 +1015,16 @@ function serializeEditorToMarkdown(editorEl) {
             outputLines.push(`${indent}${marker} ${rawText}`);
             return;
         }
+        if (el.tagName === "H1") {
+            const cleanHeading = rawText.replace(/^#\s+/, "");
+            outputLines.push(`# ${cleanHeading}`);
+            return;
+        }
+        if (el.tagName === "H2") {
+            const cleanHeading = rawText.replace(/^##\s+/, "");
+            outputLines.push(`## ${cleanHeading}`);
+            return;
+        }
         outputLines.push(rawText);
     };
 
@@ -1958,16 +1968,20 @@ function handleDocsEditorInput() {
         : (activeLineEl ? getLineTextWithoutSublists(activeLineEl) : "");
     const normalizedLineText = currentLineText.replace(/\t/g, "  ");
 
+    const isHeadingLine = /^#{1,2}(?: +.*)?$/.test(normalizedLineText);
     const isJustPrefix =
         /^( *)[-*+] ?$/.test(normalizedLineText) ||
         /^\s*(-|\*|\d+\.)?\s*\[[ xX]\] ?$/.test(normalizedLineText) ||
         /^#{1,2} ?$/.test(normalizedLineText);
-    const isUnrenderedBullet = Boolean(
-        (!activeLineEl || activeLineEl.tagName !== "LI") &&
-        /^( *)[-*+] +/.test(normalizedLineText)
+    const isUnrenderedMarkdown = Boolean(
+        activeLineEl && (
+            (activeLineEl.tagName !== "LI" && /^( *)[-*+] +/.test(normalizedLineText)) ||
+            (activeLineEl.tagName !== "H1" && /^# +/.test(normalizedLineText)) ||
+            (activeLineEl.tagName !== "H2" && /^## +/.test(normalizedLineText))
+        )
     );
 
-    if (resolvedLineIdx >= 0 && (isJustPrefix || isUnrenderedBullet)) {
+    if (resolvedLineIdx >= 0 && (isJustPrefix || isUnrenderedMarkdown || isHeadingLine)) {
         renderDocsSurface(nextContent, resolvedLineIdx);
     }
 }
@@ -2349,4 +2363,59 @@ function isCaretAtStartOfLineText(editorEl, lineIdx, lineText) {
     const markerMatch = lineText.match(/^( *[-*+] +)/);
     const markerLen = markerMatch ? markerMatch[1].length : 0;
     return beforeLen <= markerLen || beforeLen >= fullLineText.length;
+}
+
+function handleEditorKeyup(e) {
+    if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
+    const editorEl = document.getElementById("live-editor");
+    const slashPopup = document.getElementById("slash-popup");
+    const wikiPopup = document.getElementById("wikilink-popup");
+    if (!editorEl || !slashPopup || !wikiPopup) return;
+
+    if (e.key === "Escape") {
+        hideSlashPopup();
+        hideWikilinkPopup();
+        const item = state.data.items.find(i => i.id === state.data.activeItemId);
+        if (item) renderDocsSurface(item.content || "", -1);
+        return;
+    }
+
+    const textBefore = getDocsTextBeforeCaret(editorEl);
+
+    const slashMatch = textBefore.match(/(?:^|\s)(\/[a-zA-Z0-9]*)$/);
+    if (slashMatch) {
+        const query = slashMatch[1].toLowerCase();
+        const matches = SLASH_COMMANDS.filter(c =>
+            c.cmd.toLowerCase().startsWith(query) || c.label.toLowerCase().includes(query.slice(1))
+        );
+        hideWikilinkPopup();
+        if (matches.length > 0) {
+            slashPopup.innerHTML = matches.map(m =>
+                `<div class="popup-menu-item" onmousedown="event.preventDefault()" onclick="event.stopPropagation(); applySlashCommand('${escapeHtmlAttr(m.cmd)}')"><strong>${escapeHtml(m.cmd)}</strong> <span>${escapeHtml(m.label)}</span></div>`
+            ).join("");
+            slashPopup.classList.remove("hidden");
+            return;
+        }
+    }
+    hideSlashPopup();
+
+    const wikiMatch = textBefore.match(/\[\[([^\]]*)$/);
+    if (wikiMatch) {
+        const query = wikiMatch[1].trim().toLowerCase();
+        const pages = state.data.items.filter(i =>
+            i.type === "page" && (
+                !query ||
+                i.title.toLowerCase().includes(query) ||
+                (i.aliases || []).some(a => a.toLowerCase().includes(query))
+            )
+        );
+        if (pages.length > 0) {
+            wikiPopup.innerHTML = pages.slice(0, 8).map(p =>
+                `<div class="popup-menu-item" onmousedown="event.preventDefault()" onclick="event.stopPropagation(); insertWikilink('${escapeHtmlAttr(p.title)}')">${escapeHtml(p.title)}</div>`
+            ).join("");
+            wikiPopup.classList.remove("hidden");
+            return;
+        }
+    }
+    hideWikilinkPopup();
 }

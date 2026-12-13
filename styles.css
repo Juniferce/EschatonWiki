@@ -247,6 +247,7 @@ main { flex: 1; display: flex; flex-direction: column; background-color: var(--b
 .docs-live-editor {
     outline: none;
     white-space: normal;
+    user-select: text;
 }
 
 .rendered-view ul.wiki-bullet-list {
@@ -312,4 +313,30 @@ main { flex: 1; display: flex; flex-direction: column; background-color: var(--b
 .rendered-view ul ul ul ul ul ul ul ul,
 .docs-live-editor ul ul ul ul ul ul ul ul {
     list-style-type: circle;
+}
+
+.discord-code-block {
+    background-color: #e5e7eb;
+    color: #1f2937;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+    padding: 10px 12px;
+    margin: 6px 0 10px 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-x: auto;
+    user-select: text;
+}
+
+.discord-code-block code {
+    font-family: inherit;
+    background: transparent;
+    color: inherit;
+    outline: none;
+    display: block;
+    min-height: 18px;
+    user-select: text;
+    tab-size: 4;
 }

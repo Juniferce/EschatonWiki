@@ -54,7 +54,6 @@ const SLASH_COMMANDS = [
     { cmd: "/h2", label: "Heading 2", snippet: "## " },
     { cmd: "/bullet", label: "Bullet List Item", snippet: "- " },
     { cmd: "/check", label: "Checklist Item", snippet: "- [ ] " },
-    { cmd: "/quote", label: "Blockquote", snippet: "> " },
     { cmd: "/table", label: "Table Template", snippet: "| Column 1 | Column 2 |\n| --- | --- |\n| Item 1 | Item 2 |" }
 ];
 
@@ -783,12 +782,12 @@ const liveEd = document.getElementById("live-editor");
         rdr.classList.add("hidden");
         liveEd.classList.remove("hidden");
         const isAlreadyShowingItem = liveEd.dataset.boundItemId === item.id;
-        if (document.activeElement !== liveEd && !isAlreadyShowingItem) {
+        const isTypingInsideEditor = document.activeElement === liveEd || liveEd.contains(document.activeElement);
+        if (!isAlreadyShowingItem) {
             liveEd.dataset.boundItemId = item.id;
+            renderDocsSurface(item.content || "", isTypingInsideEditor ? 0 : -1);
+        } else if (!isTypingInsideEditor) {
             renderDocsSurface(item.content || "", -1);
-        } else if (!isAlreadyShowingItem) {
-            liveEd.dataset.boundItemId = item.id;
-            renderDocsSurface(item.content || "", 0);
         }
     } else {
         liveEd.classList.add("hidden");
@@ -884,29 +883,8 @@ function savePageContentNow(content, opts = {}) {
 }
 
 function getDocsLinesFromDom(editorEl) {
-    const blocks = Array.from(editorEl.querySelectorAll("h1, h2, blockquote, li, .checklist-row, [data-line-idx]"));
-    const leafBlocks = blocks.filter(el => !el.querySelector("h1, h2, blockquote, li, .checklist-row, [data-line-idx]"));
-
-    if (leafBlocks.length > 0) {
-        return leafBlocks.map(el => {
-            const rawText = getLineTextWithoutSublists(el);
-            const chk = el.querySelector('input[type="checkbox"]');
-            if (chk) {
-                const indent = ((el.dataset.raw || "").match(/^( *)/) || ["", ""])[1];
-                return `${indent}- [${chk.checked ? "x" : " "}] ${rawText.trim()}`;
-            }
-            if (el.tagName === "LI") {
-                const rawAttr = el.dataset.raw || "- ";
-                const match = rawAttr.match(/^( *)([-*+])(?: +|$)/);
-                const indent = match ? match[1] : "";
-                const marker = match ? match[2] : "-";
-                return `${indent}${marker} ${rawText}`;
-            }
-            return rawText;
-        });
-    }
-
-    return (editorEl.innerText || "").replace(/\u00a0/g, " ").replace(/\r\n/g, "\n").split("\n");
+    if (!editorEl) return [""];
+    return serializeEditorToMarkdown(editorEl).split("\n");
 }
 
 function handleEditorInput() {
@@ -914,6 +892,155 @@ function handleEditorInput() {
     if (liveEd && !liveEd.classList.contains("hidden")) {
         savePageContentNow(getDocsLinesFromDom(liveEd).join("\n"));
     }
+}
+
+function parseContentBlocks(content) {
+    const rawLines = (content || "").split("\n");
+    const blocks = [];
+    let i = 0;
+
+    while (i < rawLines.length) {
+        const line = rawLines[i];
+        const openMatch = line.match(/^>([a-zA-Z0-9_-]*)\s*$/);
+
+        if (openMatch) {
+            const lang = openMatch[1] || "";
+            const startLineIdx = i;
+            const codeLines = [];
+            let closed = false;
+            let endLineIdx = i;
+
+            i += 1;
+            while (i < rawLines.length) {
+                if (/^<\s*$/.test(rawLines[i])) {
+                    closed = true;
+                    endLineIdx = i;
+                    i += 1;
+                    break;
+                }
+                // If another block opener appears on an unclosed block, close cleanly before it
+                if (codeLines.length > 0 && /^>[a-zA-Z0-9_-]*\s*$/.test(rawLines[i])) {
+                    break;
+                }
+                codeLines.push(rawLines[i]);
+                endLineIdx = i;
+                i += 1;
+            }
+
+            blocks.push({
+                type: "code",
+                lang,
+                closed,
+                startLineIdx,
+                endLineIdx,
+                codeLines,
+                rawText: rawLines.slice(startLineIdx, endLineIdx + 1).join("\n")
+            });
+        } else {
+            blocks.push({
+                type: "line",
+                lineIdx: i,
+                text: line
+            });
+            i += 1;
+        }
+    }
+
+    return blocks;
+}
+
+function renderCodeBlockHtml(block, editable = false) {
+    const ceAttr = editable ? 'contenteditable="true"' : "";
+    const bodyHtml = escapeHtml(block.codeLines.join("\n")) || "<br>";
+    return `<pre class="discord-code-block" data-code-block="true" data-start-line="${block.startLineIdx}" data-end-line="${block.endLineIdx}" data-lang="${escapeHtmlAttr(block.lang)}" data-closed="${block.closed}"><code ${ceAttr}>${bodyHtml}</code></pre>`;
+}
+
+function extractCodeElementText(codeEl) {
+    if (!codeEl) return "";
+    const lines = [];
+    let currentLine = "";
+
+    const pushLine = () => {
+        lines.push(currentLine);
+        currentLine = "";
+    };
+
+    const walk = (node) => {
+        if (node.nodeType === Node.TEXT_NODE) {
+            currentLine += (node.nodeValue || "").replace(/\u00a0/g, " ").replace(/\u200b/g, "");
+            return;
+        }
+        if (node.nodeName === "BR") {
+            // Trailing <br> inside a block element is just a visual placeholder in contenteditable
+            if (node.parentNode && node.parentNode !== codeEl && node.nextSibling === null) {
+                return;
+            }
+            pushLine();
+            return;
+        }
+        if (node.nodeType === Node.ELEMENT_NODE) {
+            const isBlock = /^(DIV|P|PRE)$/.test(node.tagName);
+            if (isBlock && (currentLine.length > 0 || lines.length > 0)) {
+                pushLine();
+            }
+            Array.from(node.childNodes).forEach(walk);
+            if (isBlock && node.nextSibling) {
+                pushLine();
+            }
+        }
+    };
+
+    Array.from(codeEl.childNodes).forEach(walk);
+    lines.push(currentLine);
+    return lines.join("\n").replace(/\r\n/g, "\n").replace(/\n$/, "");
+}
+
+function serializeEditorToMarkdown(editorEl) {
+    const outputLines = [];
+    const children = Array.from(editorEl.children);
+
+    const pushLineElement = (el) => {
+        const rawText = getLineTextWithoutSublists(el);
+        const chk = el.querySelector('input[type="checkbox"]');
+        if (chk) {
+            const indent = ((el.dataset.raw || "").match(/^( *)/) || ["", ""])[1];
+            outputLines.push(`${indent}- [${chk.checked ? "x" : " "}] ${rawText.trim()}`);
+            return;
+        }
+        if (el.tagName === "LI") {
+            const rawAttr = el.dataset.raw || "- ";
+            const match = rawAttr.match(/^( *)([-*+])(?: +|$)/);
+            const indent = match ? match[1] : "";
+            const marker = match ? match[2] : "-";
+            outputLines.push(`${indent}${marker} ${rawText}`);
+            return;
+        }
+        outputLines.push(rawText);
+    };
+
+    for (const child of children) {
+        if (child.matches && child.matches('[data-code-block="true"]')) {
+            const codeEl = child.querySelector("code");
+            const lang = child.dataset.lang || "";
+            const wasClosed = child.dataset.closed === "true";
+            const codeText = extractCodeElementText(codeEl);
+
+            outputLines.push(">" + lang);
+            if (codeText.length > 0) {
+                outputLines.push(...codeText.split("\n"));
+            }
+            if (wasClosed) {
+                outputLines.push("<");
+            }
+        } else if (child.tagName === "UL") {
+            const items = Array.from(child.querySelectorAll("li")).filter(li => !li.querySelector("li"));
+            items.forEach(pushLineElement);
+        } else {
+            pushLineElement(child);
+        }
+    }
+
+    return outputLines.join("\n");
 }
 
 function renderFormattedView(content) {
@@ -932,7 +1059,7 @@ function renderFormattedView(content) {
             (_, p) => `<span class="wiki-link" contenteditable="false" onclick="event.stopPropagation(); navigateToPage('${escapeHtmlAttr(p.trim())}')">[[${p.trim()}]]</span>`
         );
 
-    const lines = content.split("\n");
+    const blocks = parseContentBlocks(content);
     const out = [];
     const listStack = [];
 
@@ -948,7 +1075,16 @@ function renderFormattedView(content) {
 
     const closeAllLists = () => closeListsAboveIndent(-1);
 
-    lines.forEach((line, idx) => {
+    blocks.forEach((block) => {
+        if (block.type === "code") {
+            closeAllLists();
+            out.push(renderCodeBlockHtml(block, false));
+            return;
+        }
+
+        const line = block.text;
+        const idx = block.lineIdx;
+
         if (/^\s*(-|\*|\d+\.)?\s*\[ \]/.test(line)) {
             closeAllLists();
             const body = formatInline(line.replace(/^\s*(-|\*|\d+\.)?\s*\[ \]\s*/, ""));
@@ -998,8 +1134,6 @@ function renderFormattedView(content) {
             out.push(`<h1 style="font-size: 18px; font-weight:700; margin: 12px 0 6px 0; border-bottom: 1px solid #eee; padding-bottom: 4px;">${esc.replace(/^#\s+/, "")}</h1>`);
         } else if (/^##\s+(.*)/.test(line)) {
             out.push(`<h2 style="font-size: 15px; font-weight:700; margin: 10px 0 4px 0;">${esc.replace(/^##\s+/, "")}</h2>`);
-        } else if (/^>\s+(.*)/.test(line)) {
-            out.push(`<blockquote style="border-left: 3px solid var(--border-dark); padding-left: 8px; color: var(--text-muted); margin: 6px 0;">${esc.replace(/^>\s+/, "")}</blockquote>`);
         } else {
             out.push(`<div style="min-height: 18px; margin-bottom: 4px;">${esc}</div>`);
         }
@@ -1613,15 +1747,38 @@ async function savePageReference() {
 
 function getActiveLineIndex(editorEl) {
     const sel = window.getSelection();
-    if (!sel || !sel.rangeCount || !editorEl) return -1;
+    if (!sel || !sel.rangeCount || !editorEl) return 0;
+
     let node = sel.anchorNode;
     while (node && node !== editorEl) {
-        if (node.nodeType === Node.ELEMENT_NODE && node.dataset && node.dataset.lineIdx !== undefined) {
-            return Number(node.dataset.lineIdx);
+        if (node.nodeType === Node.ELEMENT_NODE) {
+            if (node.dataset && node.dataset.lineIdx !== undefined) {
+                return Number(node.dataset.lineIdx);
+            }
+            if (node.dataset && node.dataset.codeBlock === "true") {
+                const allCodeBlocks = Array.from(editorEl.querySelectorAll('[data-code-block="true"]'));
+                const blockOrdinal = allCodeBlocks.indexOf(node);
+                const parsedBlocks = parseContentBlocks(serializeEditorToMarkdown(editorEl))
+                    .filter(b => b.type === "code");
+                const matched = parsedBlocks[blockOrdinal];
+                return matched ? matched.startLineIdx + 1 : 0;
+            }
         }
         node = node.parentNode;
     }
-    return -1;
+
+    // Fallback when selection anchor is directly on editorEl or an untagged child node:
+    // count how many serialized lines precede the caret range
+    const range = sel.getRangeAt(0).cloneRange();
+    range.collapse(true);
+    const beforeRange = document.createRange();
+    beforeRange.setStart(editorEl, 0);
+    beforeRange.setEnd(range.startContainer, range.startOffset);
+
+    const tempContainer = document.createElement("div");
+    tempContainer.appendChild(beforeRange.cloneContents());
+    const textBefore = tempContainer.innerText.replace(/\u00a0/g, " ").replace(/\u200b/g, "");
+    return Math.max(0, textBefore.split("\n").length - 1);
 }
 
 function serializeDocsSurface(editorEl) {
@@ -1637,46 +1794,181 @@ function getLineTextWithoutSublists(el) {
     const clone = el.cloneNode(true);
     clone.querySelectorAll("ul").forEach(sub => sub.remove());
     clone.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
-    return (clone.innerText || "").replace(/\u00a0/g, " ").replace(/\n+$/, "");
+    clone.querySelectorAll("div, p").forEach(block => {
+        if (block.previousSibling) block.prepend("\n");
+    });
+    return (clone.textContent || "").replace(/\u00a0/g, " ").replace(/\n+$/, "");
 }
 
 function getDocsLinesFromDom(editorEl) {
-    const blocks = Array.from(editorEl.querySelectorAll("h1, h2, blockquote, li, .checklist-row, [data-line-idx]"));
-    const leafBlocks = blocks.filter(el => !el.querySelector("h1, h2, blockquote, li, .checklist-row, [data-line-idx]"));
+    if (!editorEl) return [""];
+    return serializeEditorToMarkdown(editorEl).split("\n");
+}
 
-    if (leafBlocks.length > 0) {
-        return leafBlocks.map(el => {
-            const rawText = getLineTextWithoutSublists(el);
-            const chk = el.querySelector('input[type="checkbox"]');
-            if (chk) {
-                const indent = ((el.dataset.raw || "").match(/^( *)/) || ["", ""])[1];
-                return `${indent}- [${chk.checked ? "x" : " "}] ${rawText.trim()}`;
-            }
-            if (el.tagName === "LI") {
-                const prefix = ((el.dataset.raw || "- ").match(/^( *[-*+]) +/) || ["", "-"])[1];
-                return `${prefix} ${rawText}`;
-            }
-            return rawText;
-        });
-    }
-
-    return (editorEl.innerText || "").replace(/\u00a0/g, " ").replace(/\r\n/g, "\n").split("\n");
+function isMarkdownElementLine(line) {
+    if (!line) return false;
+    const normalized = line.replace(/\t/g, "  ");
+    return (
+        /^( *)>([a-zA-Z0-9_-]*)(?: +.*)?$/.test(normalized) ||
+        /^( *)[-*+](?: +.*)?$/.test(normalized) ||
+        /^\s*(-|\*|\d+\.)?\s*\[[ xX]\](?: +.*)?$/.test(normalized) ||
+        /^#{1,2}(?: +.*)?$/.test(normalized)
+    );
 }
 
 function handleDocsEditorInput() {
     if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
     const editorEl = document.getElementById("live-editor");
-    if (!editorEl) return;
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!editorEl || !item) return;
 
-    const lines = getDocsLinesFromDom(editorEl);
-    const nextContent = lines.join("\n");
+    const nextContent = serializeEditorToMarkdown(editorEl);
     savePageContentNow(nextContent);
 
-    // Only rebuild the DOM when the user just typed "- " / "* " / "+ " at the start of a line
+    // If the entire editor content was cleared, re-initialize the surface and place cursor at line 0
+    if (nextContent.trim() === "" && !nextContent.includes("\n")) {
+        const hasStructuredLine = Boolean(editorEl.querySelector("[data-line-idx]"));
+        if (!hasStructuredLine || editorEl.children.length !== 1) {
+            renderDocsSurface("", 0);
+            return;
+        }
+    }
+
+    const selAnchor = window.getSelection()?.anchorNode;
+    const activeCodeBlock = selAnchor && selAnchor.nodeType === Node.ELEMENT_NODE
+        ? selAnchor.closest('[data-code-block="true"]')
+        : selAnchor?.parentElement?.closest('[data-code-block="true"]');
+
+    // Inside a code block: only re-render if a line is literally "<" (closing fence)
+    if (activeCodeBlock) {
+        const codeEl = activeCodeBlock.querySelector("code");
+        const rawCode = extractCodeElementText(codeEl);
+        const codeLines = rawCode.split("\n");
+        const closeLineIdx = codeLines.findIndex(l => l === "<");
+
+        if (closeLineIdx >= 0) {
+            const startLine = Number(activeCodeBlock.dataset.startLine);
+            const endLine = Number(activeCodeBlock.dataset.endLine);
+            const lang = activeCodeBlock.dataset.lang || "";
+            const keptLines = codeLines.slice(0, closeLineIdx);
+            const docLines = item.content.split("\n");
+            const replacement = [
+                ">" + lang,
+                ...keptLines,
+                "<",
+                ""
+            ];
+            docLines.splice(startLine, endLine - startLine + 1, ...replacement);
+            const closedContent = docLines.join("\n");
+            savePageContentNow(closedContent);
+            renderDocsSurface(closedContent, startLine + replacement.length - 1);
+        }
+        return;
+    }
+
+    const lines = nextContent.split("\n");
     let lineIdx = getActiveLineIndex(editorEl);
     if (lineIdx < 0 || lineIdx >= lines.length) lineIdx = lines.length - 1;
-    if (lineIdx >= 0 && /^( *)[-*+] $/.test(lines[lineIdx])) {
-        renderDocsSurface(nextContent, lineIdx);
+
+    // Find the line element directly under the caret as a reliable fallback for lineIdx
+    let anchorNode = selAnchor;
+    let caretLineEl = null;
+    while (anchorNode && anchorNode !== editorEl) {
+        if (anchorNode.nodeType === Node.ELEMENT_NODE && anchorNode.dataset && anchorNode.dataset.lineIdx !== undefined) {
+            caretLineEl = anchorNode;
+            break;
+        }
+        anchorNode = anchorNode.parentNode;
+    }
+
+    // If caret is on a newly typed bare node directly inside editorEl, find the matching line from the bottom
+    let resolvedLineIdx = caretLineEl ? Number(caretLineEl.dataset.lineIdx) : lineIdx;
+    if (!caretLineEl && selAnchor === editorEl) {
+        for (let i = lines.length - 1; i >= 0; i--) {
+            if (/^( *)>([a-zA-Z0-9_-]*)(?: +.*)?$/.test(lines[i]) || /^( *)[-*+] ?$/.test(lines[i].replace(/\t/g, "  "))) {
+                resolvedLineIdx = i;
+                break;
+            }
+        }
+    }
+
+    // Open a code block when typing ">" / "> " / ">lang" / "> Test" on a non-block line
+    const openPattern = /^\s*>([a-zA-Z0-9_-]*)(?: +(.*))?$/;
+    const existingBlocks = parseContentBlocks(item.content || "").filter(b => b.type === "code");
+    const existingOpeners = new Set(existingBlocks.map(b => b.startLineIdx));
+
+    // Read text directly from the caret's immediate line container if available
+    let directCaretLineText = "";
+    if (caretLineEl) {
+        directCaretLineText = getLineTextWithoutSublists(caretLineEl);
+    } else if (selAnchor && selAnchor !== editorEl) {
+        let topChild = selAnchor.nodeType === Node.ELEMENT_NODE ? selAnchor : selAnchor.parentElement;
+        while (topChild && topChild.parentElement && topChild.parentElement !== editorEl) {
+            topChild = topChild.parentElement;
+        }
+        if (topChild && topChild.parentElement === editorEl && !topChild.matches?.('[data-code-block="true"]')) {
+            directCaretLineText = getLineTextWithoutSublists(topChild);
+        }
+    }
+
+    let openTargetIdx = -1;
+    if (
+        resolvedLineIdx >= 0 &&
+        resolvedLineIdx < lines.length &&
+        !existingOpeners.has(resolvedLineIdx) &&
+        openPattern.test(lines[resolvedLineIdx])
+    ) {
+        openTargetIdx = resolvedLineIdx;
+    } else if (directCaretLineText && openPattern.test(directCaretLineText)) {
+        for (let i = lines.length - 1; i >= 0; i--) {
+            if (!existingOpeners.has(i) && lines[i].trim() === directCaretLineText.trim() && openPattern.test(lines[i])) {
+                openTargetIdx = i;
+                break;
+            }
+        }
+    } else {
+        for (let i = lines.length - 1; i >= 0; i--) {
+            if (!existingOpeners.has(i) && openPattern.test(lines[i])) {
+                const nextLineIsClose = i + 2 < lines.length && /^<\s*$/.test(lines[i + 2]);
+                if (!nextLineIsClose) {
+                    openTargetIdx = i;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (openTargetIdx >= 0) {
+        const sourceLine = (directCaretLineText && openPattern.test(directCaretLineText))
+            ? directCaretLineText
+            : lines[openTargetIdx];
+        const m = sourceLine.match(openPattern);
+        const lang = m[1] || "";
+        const initialCode = m[2] || "";
+        lines.splice(openTargetIdx, 1, `>${lang}`, initialCode, "<");
+        const blockContent = lines.join("\n");
+        savePageContentNow(blockContent);
+        renderDocsSurface(blockContent, openTargetIdx + 1);
+        return;
+    }
+
+    const activeLineEl = caretLineEl || (resolvedLineIdx >= 0 ? editorEl.querySelector(`[data-line-idx="${resolvedLineIdx}"]`) : null);
+    const currentLineText = resolvedLineIdx >= 0 && resolvedLineIdx < lines.length
+        ? (lines[resolvedLineIdx] || "")
+        : (activeLineEl ? getLineTextWithoutSublists(activeLineEl) : "");
+    const normalizedLineText = currentLineText.replace(/\t/g, "  ");
+
+    const isJustPrefix =
+        /^( *)[-*+] ?$/.test(normalizedLineText) ||
+        /^\s*(-|\*|\d+\.)?\s*\[[ xX]\] ?$/.test(normalizedLineText) ||
+        /^#{1,2} ?$/.test(normalizedLineText);
+    const isUnrenderedBullet = Boolean(
+        (!activeLineEl || activeLineEl.tagName !== "LI") &&
+        /^( *)[-*+] +/.test(normalizedLineText)
+    );
+
+    if (resolvedLineIdx >= 0 && (isJustPrefix || isUnrenderedBullet)) {
+        renderDocsSurface(nextContent, resolvedLineIdx);
     }
 }
 
@@ -1704,13 +1996,59 @@ function handleDocsEditorKeydown(e) {
         return;
     }
 
-    // Shift + Enter: insert a multi-line break inside the current line/bullet
+    const selAnchor = window.getSelection()?.anchorNode;
+    const codeBlockEl = selAnchor && selAnchor.nodeType === Node.ELEMENT_NODE
+        ? selAnchor.closest('[data-code-block="true"]')
+        : selAnchor?.parentElement?.closest('[data-code-block="true"]');
+
+    // Shift + Enter: insert a newline and move cursor to the new line below
     if (e.key === "Enter" && e.shiftKey) {
         e.preventDefault();
+        if (codeBlockEl) {
+            const codeEl = codeBlockEl.querySelector("code");
+            const sel = window.getSelection();
+            if (codeEl && sel && sel.rangeCount > 0) {
+                const range = sel.getRangeAt(0);
+                range.deleteContents();
+                const br = document.createElement("br");
+                const spacer = document.createTextNode("\u200b");
+                range.insertNode(br);
+                br.after(spacer);
+
+                const caretRange = document.createRange();
+                caretRange.setStart(spacer, spacer.length);
+                caretRange.collapse(true);
+                sel.removeAllRanges();
+                sel.addRange(caretRange);
+
+                const updated = serializeEditorToMarkdown(editorEl).replace(/\u200b/g, "");
+                savePageContentNow(updated);
+            }
+            return;
+        }
+
         lines[lineIdx] = `${currentLine}\n`;
         const updated = lines.join("\n");
         savePageContentNow(updated);
         renderDocsSurface(updated, lineIdx);
+
+        // Place caret right after the newly inserted <br> on the new line
+        requestAnimationFrame(() => {
+            const target = editorEl.querySelector(`[data-line-idx="${lineIdx}"]`);
+            const sel = window.getSelection();
+            if (!target || !sel) return;
+            const brs = target.querySelectorAll("br");
+            const lastBr = brs[brs.length - 1];
+            const range = document.createRange();
+            if (lastBr && lastBr.parentNode) {
+                range.setStartAfter(lastBr);
+            } else {
+                range.setStart(target, target.childNodes.length);
+            }
+            range.collapse(true);
+            sel.removeAllRanges();
+            sel.addRange(range);
+        });
         return;
     }
 
@@ -1743,8 +2081,58 @@ function handleDocsEditorKeydown(e) {
         return;
     }
 
-    // Enter on a bullet line
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (codeBlockEl && e.key === "Enter" && !e.shiftKey) {
+        const codeEl = codeBlockEl.querySelector("code");
+        const sel = window.getSelection();
+        if (codeEl && sel && sel.rangeCount > 0) {
+            const rawCode = extractCodeElementText(codeEl);
+            const codeLines = rawCode.split("\n");
+            const lastLineIdx = codeLines.length - 1;
+            const lastLineIsEmpty = codeLines[lastLineIdx] === "";
+
+            // Check whether the caret is at the end of the last line of <code>
+            const rangeAfterCaret = sel.getRangeAt(0).cloneRange();
+            rangeAfterCaret.setEnd(codeEl, codeEl.childNodes.length);
+            const textAfterCaret = extractCodeElementText(rangeAfterCaret.cloneContents().appendChild ? (() => {
+                const wrapper = document.createElement("code");
+                wrapper.appendChild(rangeAfterCaret.cloneContents());
+                return wrapper;
+            })() : codeEl);
+            const isOnLastLine = textAfterCaret.trim() === "";
+
+            if (isOnLastLine && lastLineIsEmpty) {
+                e.preventDefault();
+                // Remove the trailing empty line created by the first Enter
+                const keptInner = codeLines.slice(0, -1);
+                const lang = codeBlockEl.dataset.lang || "";
+
+                // Find this exact code block's index among rendered code blocks in the editor
+                const allCodeBlocks = Array.from(editorEl.querySelectorAll('[data-code-block="true"]'));
+                const blockOrdinal = allCodeBlocks.indexOf(codeBlockEl);
+
+                const currentDocLines = serializeEditorToMarkdown(editorEl).split("\n");
+                const parsedBlocks = parseContentBlocks(currentDocLines.join("\n"));
+                const targetParsedBlock = parsedBlocks.filter(b => b.type === "code")[blockOrdinal];
+
+                const startLine = targetParsedBlock ? targetParsedBlock.startLineIdx : (Number(codeBlockEl.dataset.startLine) || 0);
+                const endLine = targetParsedBlock ? targetParsedBlock.endLineIdx : (Number(codeBlockEl.dataset.endLine) || startLine);
+
+                const blockLines = [">" + lang, ...keptInner, "<", ""];
+                const replaceCount = Math.max(1, endLine - startLine + 1);
+                currentDocLines.splice(startLine, replaceCount, ...blockLines);
+
+                const updated = currentDocLines.join("\n");
+                const lineBelowBlockIdx = startLine + blockLines.length - 1;
+                savePageContentNow(updated);
+                renderDocsSurface(updated, lineBelowBlockIdx);
+                return;
+            }
+        }
+        return;
+    }
+
+    // Enter outside a code block
+    if (e.key === "Enter" && !e.shiftKey && !codeBlockEl) {
         const emptyBullet = currentLine.match(/^( *)([-*+])\s*$/);
         if (emptyBullet) {
             e.preventDefault();
@@ -1763,7 +2151,26 @@ function handleDocsEditorKeydown(e) {
             const updated = lines.join("\n");
             savePageContentNow(updated);
             renderDocsSurface(updated, lineIdx + 1);
+            return;
         }
+
+        // Normal line: let the browser insert the newline natively, then sync
+        const prevLineTrimmed = currentLine.replace(/\t/g, "  ").trimStart();
+        const shouldCheckRender =
+            /^(>|[-*+]\s|#{1,2}\s|-\s*\[[ xX]\]\s)/.test(prevLineTrimmed);
+
+        setTimeout(() => {
+            if (state.ui.currentMode !== "edit") return;
+            const latest = serializeEditorToMarkdown(editorEl);
+            savePageContentNow(latest);
+            if (shouldCheckRender) {
+                const latestLines = latest.split("\n");
+                const nextIdx = Math.min(latestLines.length - 1, lineIdx + 1);
+                if (isMarkdownElementLine(latestLines[nextIdx]) || isMarkdownElementLine(latestLines[lineIdx])) {
+                    renderDocsSurface(latest, nextIdx);
+                }
+            }
+        }, 0);
         return;
     }
 
@@ -1776,7 +2183,19 @@ function handleDocsEditorKeydown(e) {
             const updated = lines.join("\n");
             savePageContentNow(updated);
             renderDocsSurface(updated, lineIdx);
+            return;
         }
+    }
+
+    // Re-initialize surface if Backspace/Delete leaves the editor completely empty
+    if ((e.key === "Backspace" || e.key === "Delete") && !e.ctrlKey && !e.metaKey) {
+        setTimeout(() => {
+            if (state.ui.currentMode !== "edit") return;
+            const currentSerialized = serializeEditorToMarkdown(editorEl);
+            if (currentSerialized === "") {
+                renderDocsSurface("", 0);
+            }
+        }, 0);
     }
 }
 
@@ -1784,7 +2203,7 @@ function renderDocsSurface(content, activeLineIdx = -1) {
     const editorEl = document.getElementById("live-editor");
     if (!editorEl) return;
 
-    const lines = (content || "").split("\n");
+    const blocks = parseContentBlocks(content || "");
     const formatInline = (text) =>
     escapeHtml(text)
         .replace(/\n/g, "<br>")
@@ -1806,7 +2225,16 @@ function renderDocsSurface(content, activeLineIdx = -1) {
 
     const closeAllLists = () => closeListsAboveIndent(-1);
 
-    lines.forEach((line, idx) => {
+    blocks.forEach((block) => {
+        if (block.type === "code") {
+            closeAllLists();
+            out.push(renderCodeBlockHtml(block, true));
+            return;
+        }
+
+        const line = block.text;
+        const idx = block.lineIdx;
+
         if (/^\s*(-|\*|\d+\.)?\s*\[ \]/.test(line)) {
             closeAllLists();
             const body = formatInline(line.replace(/^\s*(-|\*|\d+\.)?\s*\[ \]\s*/, ""));
@@ -1857,8 +2285,6 @@ function renderDocsSurface(content, activeLineIdx = -1) {
             out.push(`<h1 data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}" style="font-size: 18px; font-weight:700; margin: 12px 0 6px 0; border-bottom: 1px solid #eee; padding-bottom: 4px;">${esc.replace(/^#\s+/, "")}</h1>`);
         } else if (/^##\s+(.*)/.test(line)) {
             out.push(`<h2 data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}" style="font-size: 15px; font-weight:700; margin: 10px 0 4px 0;">${esc.replace(/^##\s+/, "")}</h2>`);
-        } else if (/^>\s+(.*)/.test(line)) {
-            out.push(`<blockquote data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}" style="border-left: 3px solid var(--border-dark); padding-left: 8px; color: var(--text-muted); margin: 6px 0;">${esc.replace(/^>\s+/, "")}</blockquote>`);
         } else {
             out.push(`<div data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}" style="min-height: 18px; margin-bottom: 4px;">${esc || "<br>"}</div>`);
         }
@@ -1868,8 +2294,28 @@ function renderDocsSurface(content, activeLineIdx = -1) {
     editorEl.innerHTML = out.join("\n") || '<div data-line-idx="0" data-raw=""><br></div>';
 
     if (activeLineIdx >= 0) {
-        const target = editorEl.querySelector(`[data-line-idx="${activeLineIdx}"]`);
+        let target = editorEl.querySelector(`[data-line-idx="${activeLineIdx}"]`);
+        let isCodeTarget = false;
+
+        if (!target) {
+            const codeBlock = Array.from(editorEl.querySelectorAll('[data-code-block="true"]')).find(el => {
+                const start = Number(el.dataset.startLine);
+                const end = Number(el.dataset.endLine);
+                return activeLineIdx > start && activeLineIdx < end;
+            });
+            if (codeBlock) {
+                target = codeBlock.querySelector("code") || codeBlock;
+                isCodeTarget = true;
+            }
+        }
+
         if (target) {
+            if (typeof editorEl.focus === "function") {
+                editorEl.focus({ preventScroll: true });
+            }
+            if (isCodeTarget && typeof target.focus === "function") {
+                target.focus({ preventScroll: true });
+            }
             const range = document.createRange();
             range.selectNodeContents(target);
             range.collapse(false);
@@ -1903,14 +2349,4 @@ function isCaretAtStartOfLineText(editorEl, lineIdx, lineText) {
     const markerMatch = lineText.match(/^( *[-*+] +)/);
     const markerLen = markerMatch ? markerMatch[1].length : 0;
     return beforeLen <= markerLen || beforeLen >= fullLineText.length;
-}
-
-
-function handleDocsEditorKeyup(e) {
-    if (e.key === "Escape") {
-        hideSlashPopup();
-        hideWikilinkPopup();
-        const item = state.data.items.find(i => i.id === state.data.activeItemId);
-        if (item) renderDocsSurface(item.content || "", -1);
-    }
 }

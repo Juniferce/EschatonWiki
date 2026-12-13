@@ -1910,7 +1910,7 @@ function handleDocsEditorInput() {
             directCaretLineText = getLineTextWithoutSublists(topChild);
         }
     }
-
+//
     let openTargetIdx = -1;
     if (
         resolvedLineIdx >= 0 &&

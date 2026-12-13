@@ -22,7 +22,7 @@
 
     <!-- Header Nav -->
     <header>
-        <div class="brand">ESCHATON WIKI</div>
+        <div class="brand">THE Eschaton Wiki</div>
         <div class="user-actions">
             <div id="global-presence-container" class="presence-group"
                 style="margin-right: 12px; border-right: 1px solid var(--border-light); padding-right: 12px;"></div>
@@ -113,9 +113,9 @@
 
             <div class="editor-body">
                 <div class="editor-view-container">
-                    <textarea id="item-content" class="content-textarea"
-                        placeholder="Start typing notes... Type '/' for commands or '[[' to link notes."
-                        oninput="handleEditorInput()" onkeyup="handleEditorKeyup(event)"></textarea>
+                    <div id="live-editor" class="rendered-view docs-live-editor hidden" contenteditable="true"
+                        oninput="handleDocsEditorInput()" onkeydown="handleDocsEditorKeydown(event)"
+                        onkeyup="handleDocsEditorKeyup(event)" onclick="handleDocsEditorClick(event)"></div>
                     <div id="rendered-view" class="rendered-view hidden"></div>
                     <div id="slash-popup" class="popup-menu hidden"></div>
                     <div id="wikilink-popup" class="popup-menu hidden"></div>
@@ -131,6 +131,7 @@
                     <div id="backlinks-grid" class="subitems-grid"></div>
                 </div>
             </div>
+
         </main>
 
         <div id="empty-workspace" class="empty-state hidden">

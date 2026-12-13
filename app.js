@@ -44,7 +44,8 @@ const state = {
     },
     timers: {
         saveTimeout: null
-    }
+    },
+    history: new Map()
 };
 
 // Available Slash Commands Definition
@@ -771,19 +772,28 @@ function renderActiveItem() {
     renderTagAndAliasChips(item, isEditing);
     updateStatsBar(item.content);
 
-    const txt = document.getElementById("item-content");
+    const splitWrap = document.getElementById("edit-split-wrap");
+const liveEd = document.getElementById("live-editor");
     const rdr = document.getElementById("rendered-view");
 
     if (item.type === "folder") {
-        txt.classList.add("hidden"); rdr.classList.add("hidden");
-    } else {
-        if (isEditing) {
-            txt.classList.remove("hidden"); rdr.classList.add("hidden");
-            if (document.activeElement !== txt) txt.value = item.content || "";
-        } else {
-            txt.classList.add("hidden"); rdr.classList.remove("hidden");
-            renderFormattedView(item.content || "");
+        liveEd.classList.add("hidden");
+        rdr.classList.add("hidden");
+    } else if (isEditing) {
+        rdr.classList.add("hidden");
+        liveEd.classList.remove("hidden");
+        const isAlreadyShowingItem = liveEd.dataset.boundItemId === item.id;
+        if (document.activeElement !== liveEd && !isAlreadyShowingItem) {
+            liveEd.dataset.boundItemId = item.id;
+            renderDocsSurface(item.content || "", -1);
+        } else if (!isAlreadyShowingItem) {
+            liveEd.dataset.boundItemId = item.id;
+            renderDocsSurface(item.content || "", 0);
         }
+    } else {
+        liveEd.classList.add("hidden");
+        rdr.classList.remove("hidden");
+        renderFormattedView(item.content || "");
     }
 
     document.getElementById("editor-status").innerText = canEdit ? (isEditing ? "Editing" : "Viewing") : "Read-Only";
@@ -793,23 +803,210 @@ function renderActiveItem() {
     renderBacklinks(item);
 }
 
-function handleEditorInput() {
+function getPageHistory(pageId) {
+    if (!state.history.has(pageId)) {
+        state.history.set(pageId, {
+            undoStack: [],
+            redoStack: [],
+            applying: false
+        });
+    }
+    return state.history.get(pageId);
+}
+
+function recordClientEdit(pageId, prevContent, nextContent) {
+    if (!pageId || prevContent === nextContent) return;
+    const hist = getPageHistory(pageId);
+    if (hist.applying) return;
+
+    hist.undoStack.push(prevContent);
+    if (hist.undoStack.length > 100) hist.undoStack.shift();
+    // Redo is only available if the user hasn't done anything else since undoing
+    hist.redoStack = [];
+}
+
+function applyClientHistoryStep(direction) {
     if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
-    const content = document.getElementById("item-content").value;
-    updateStatsBar(content);
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    const editorEl = document.getElementById("live-editor");
+    if (!item || item.type === "folder" || !editorEl) return;
+
+    const hist = getPageHistory(item.id);
+    const currentContent = item.content || "";
+
+    let targetContent = null;
+    if (direction === "undo") {
+        if (hist.undoStack.length === 0) return;
+        targetContent = hist.undoStack.pop();
+        hist.redoStack.push(currentContent);
+    } else if (direction === "redo") {
+        if (hist.redoStack.length === 0) return;
+        targetContent = hist.redoStack.pop();
+        hist.undoStack.push(currentContent);
+    }
+    if (targetContent === null) return;
+
+    hist.applying = true;
+    const lineIdx = Math.max(0, getActiveLineIndex(editorEl));
+    item.content = targetContent;
+    renderDocsSurface(targetContent, lineIdx);
+    savePageContentNow(targetContent, { skipHistory: true });
+    hist.applying = false;
+}
+
+function savePageContentNow(content, opts = {}) {
+    if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!item) return;
+
+    const nextContent = item.type === "folder" ? "" : content;
+    const prevContent = item.content || "";
+    if (!opts.skipHistory) {
+        recordClientEdit(item.id, prevContent, nextContent);
+    }
+
+    item.content = nextContent;
+    updateStatsBar(item.content);
     document.getElementById("editor-status").innerText = "Saving...";
     clearTimeout(state.timers.saveTimeout);
 
     state.timers.saveTimeout = setTimeout(async () => {
         try {
-            const item = state.data.items.find(i => i.id === state.data.activeItemId);
             await api.updatePage(state.data.activeItemId, {
                 title: document.getElementById("item-title").value,
-                content: item.type === "folder" ? "" : content
+                content: item.content
             });
             document.getElementById("editor-status").innerText = "Saved";
-        } catch (e) { document.getElementById("editor-status").innerText = "Save failed"; }
+        } catch (e) {
+            document.getElementById("editor-status").innerText = "Save failed";
+        }
     }, 400);
+}
+
+function getDocsLinesFromDom(editorEl) {
+    const blocks = Array.from(editorEl.querySelectorAll("h1, h2, blockquote, li, .checklist-row, [data-line-idx]"));
+    const leafBlocks = blocks.filter(el => !el.querySelector("h1, h2, blockquote, li, .checklist-row, [data-line-idx]"));
+
+    if (leafBlocks.length > 0) {
+        return leafBlocks.map(el => {
+            const rawText = getLineTextWithoutSublists(el);
+            const chk = el.querySelector('input[type="checkbox"]');
+            if (chk) {
+                const indent = ((el.dataset.raw || "").match(/^( *)/) || ["", ""])[1];
+                return `${indent}- [${chk.checked ? "x" : " "}] ${rawText.trim()}`;
+            }
+            if (el.tagName === "LI") {
+                const rawAttr = el.dataset.raw || "- ";
+                const match = rawAttr.match(/^( *)([-*+])(?: +|$)/);
+                const indent = match ? match[1] : "";
+                const marker = match ? match[2] : "-";
+                return `${indent}${marker} ${rawText}`;
+            }
+            return rawText;
+        });
+    }
+
+    return (editorEl.innerText || "").replace(/\u00a0/g, " ").replace(/\r\n/g, "\n").split("\n");
+}
+
+function handleEditorInput() {
+    const liveEd = document.getElementById("live-editor");
+    if (liveEd && !liveEd.classList.contains("hidden")) {
+        savePageContentNow(getDocsLinesFromDom(liveEd).join("\n"));
+    }
+}
+
+function renderFormattedView(content) {
+    const rdr = document.getElementById("rendered-view");
+    if (!rdr) return;
+    if (!content) {
+        rdr.innerHTML = '<em style="color:#888;">(Empty page)</em>';
+        return;
+    }
+
+    const formatInline = (text) =>
+    escapeHtml(text)
+        .replace(/\n/g, "<br>")
+        .replace(
+            /\[\[(.*?)\]\]/g,
+            (_, p) => `<span class="wiki-link" contenteditable="false" onclick="event.stopPropagation(); navigateToPage('${escapeHtmlAttr(p.trim())}')">[[${p.trim()}]]</span>`
+        );
+
+    const lines = content.split("\n");
+    const out = [];
+    const listStack = [];
+
+    const closeListsAboveIndent = (targetIndent) => {
+        while (listStack.length > 0 && listStack[listStack.length - 1].indent > targetIndent) {
+            const top = listStack.pop();
+            out.push("</ul>");
+            if (top.hasSublist) {
+                out.push("</li>");
+            }
+        }
+    };
+
+    const closeAllLists = () => closeListsAboveIndent(-1);
+
+    lines.forEach((line, idx) => {
+        if (/^\s*(-|\*|\d+\.)?\s*\[ \]/.test(line)) {
+            closeAllLists();
+            const body = formatInline(line.replace(/^\s*(-|\*|\d+\.)?\s*\[ \]\s*/, ""));
+            out.push(`<div class="checklist-row"><input type="checkbox" onchange="toggleChecklistLine(${idx}, true)" /> <span>${body}</span></div>`);
+            return;
+        }
+        if (/^\s*(-|\*|\d+\.)?\s*\[x\]/i.test(line)) {
+            closeAllLists();
+            const body = formatInline(line.replace(/^\s*(-|\*|\d+\.)?\s*\[x\]\s*/i, ""));
+            out.push(`<div class="checklist-row checked"><input type="checkbox" checked onchange="toggleChecklistLine(${idx}, false)" /> <del style="color:#888;">${body}</del></div>`);
+            return;
+        }
+
+        const bulletMatch = line.replace(/\t/g, "  ").match(/^( *)[-*+] +(.*)$/);
+        if (bulletMatch) {
+            const indent = bulletMatch[1].length;
+            const itemHtml = formatInline(bulletMatch[2].trim());
+
+            if (listStack.length === 0) {
+                out.push('<ul class="wiki-bullet-list">');
+                listStack.push({ indent, hasSublist: false });
+                out.push(`<li>${itemHtml}</li>`);
+                return;
+            }
+
+            const top = listStack[listStack.length - 1];
+            if (indent > top.indent) {
+                const prevLiIdx = out.lastIndexOf("</li>");
+                if (prevLiIdx !== -1) out.splice(prevLiIdx, 1);
+                top.hasSublist = true;
+                out.push('<ul class="wiki-bullet-list wiki-sublist">');
+                listStack.push({ indent, hasSublist: false });
+                out.push(`<li>${itemHtml}</li>`);
+            } else if (indent < top.indent) {
+                closeListsAboveIndent(indent);
+                out.push(`<li>${itemHtml}</li>`);
+            } else {
+                out.push(`<li>${itemHtml}</li>`);
+            }
+            return;
+        }
+
+        closeAllLists();
+
+        const esc = formatInline(line);
+        if (/^#\s+(.*)/.test(line)) {
+            out.push(`<h1 style="font-size: 18px; font-weight:700; margin: 12px 0 6px 0; border-bottom: 1px solid #eee; padding-bottom: 4px;">${esc.replace(/^#\s+/, "")}</h1>`);
+        } else if (/^##\s+(.*)/.test(line)) {
+            out.push(`<h2 style="font-size: 15px; font-weight:700; margin: 10px 0 4px 0;">${esc.replace(/^##\s+/, "")}</h2>`);
+        } else if (/^>\s+(.*)/.test(line)) {
+            out.push(`<blockquote style="border-left: 3px solid var(--border-dark); padding-left: 8px; color: var(--text-muted); margin: 6px 0;">${esc.replace(/^>\s+/, "")}</blockquote>`);
+        } else {
+            out.push(`<div style="min-height: 18px; margin-bottom: 4px;">${esc}</div>`);
+        }
+    });
+
+    closeAllLists();
+    rdr.innerHTML = out.join("\n");
 }
 
 // Layout Renderers (Chips, Trees, Modals, Backlinks)
@@ -822,21 +1019,6 @@ function renderTagAndAliasChips(item, isEditing) {
 
     document.getElementById("add-alias-btn").classList.toggle("hidden", !isEditing);
     document.getElementById("add-tag-btn").classList.toggle("hidden", !isEditing);
-}
-
-function renderFormattedView(content) {
-    const rdr = document.getElementById("rendered-view");
-    if (!content) return rdr.innerHTML = '<em style="color:#888;">(Empty page)</em>';
-
-    rdr.innerHTML = content.split('\n').map((line, idx) => {
-        let esc = escapeHtml(line).replace(/\[\[(.*?)\]\]/g, (m, p) => `<span class="wiki-link" onclick="navigateToPage('${escapeHtmlAttr(p.trim())}')">[[${p.trim()}]]</span>`);
-        if (/^\s*(-|\*|\d+\.)?\s*\[ \]/.test(line)) return `<div class="checklist-row"><input type="checkbox" onchange="toggleChecklistLine(${idx}, true)" /> <span>${esc.replace(/^\s*(-|\*|\d+\.)?\s*\[ \]\s*/, '')}</span></div>`;
-        if (/^\s*(-|\*|\d+\.)?\s*\[x\]/i.test(line)) return `<div class="checklist-row checked"><input type="checkbox" checked onchange="toggleChecklistLine(${idx}, false)" /> <del style="color:#888;">${esc.replace(/^\s*(-|\*|\d+\.)?\s*\[x\]\s*/i, '')}</del></div>`;
-        if (/^#\s+(.*)/.test(line)) return `<h1 style="font-size: 18px; font-weight:700; margin: 12px 0 6px 0; border-bottom: 1px solid #eee; padding-bottom: 4px;">${esc.replace(/^#\s+/, '')}</h1>`;
-        if (/^##\s+(.*)/.test(line)) return `<h2 style="font-size: 15px; font-weight:700; margin: 10px 0 4px 0;">${esc.replace(/^##\s+/, '')}</h2>`;
-        if (/^>\s+(.*)/.test(line)) return `<blockquote style="border-left: 3px solid var(--border-dark); padding-left: 8px; color: var(--text-muted); margin: 6px 0;">${esc.replace(/^>\s+/, '')}</blockquote>`;
-        return `<div style="min-height: 18px; margin-bottom: 4px;">${esc}</div>`;
-    }).join('');
 }
 
 function renderBreadcrumbs(item) {
@@ -1020,12 +1202,72 @@ function hideWikilinkPopup() {
     if (popup) popup.classList.add("hidden");
 }
 
+function getDocsTextBeforeCaret(editorEl) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editorEl) return "";
+    const range = sel.getRangeAt(0).cloneRange();
+    range.collapse(true);
+    range.setStart(editorEl, 0);
+    return range.toString().replace(/\u00a0/g, " ");
+}
+
+function replaceDocsTextBeforeCaret(editorEl, regex, replacement) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editorEl) return;
+    const fullText = getDocsTextBeforeCaret(editorEl);
+    const match = fullText.match(regex);
+    if (!match) return;
+
+    const matchStartOffset = fullText.length - match[0].length;
+    const caretOffset = fullText.length;
+
+    // Walk text nodes to find exact start and end positions
+    const walker = document.createTreeWalker(editorEl, NodeFilter.SHOW_TEXT);
+    let running = 0;
+    let startNode = null, startPos = 0, endNode = null, endPos = 0;
+
+    while (walker.nextNode()) {
+        const node = walker.currentNode;
+        const len = node.nodeValue.length;
+        if (!startNode && running + len >= matchStartOffset) {
+            startNode = node;
+            startPos = Math.max(0, matchStartOffset - running);
+        }
+        if (!endNode && running + len >= caretOffset) {
+            endNode = node;
+            endPos = Math.max(0, caretOffset - running);
+            break;
+        }
+        running += len;
+    }
+
+    if (startNode && endNode) {
+        const range = document.createRange();
+        range.setStart(startNode, startPos);
+        range.setEnd(endNode, endPos);
+        range.deleteContents();
+        const textNode = document.createTextNode(replacement);
+        range.insertNode(textNode);
+
+        const afterRange = document.createRange();
+        afterRange.setStartAfter(textNode);
+        afterRange.collapse(true);
+        sel.removeAllRanges();
+        sel.addRange(afterRange);
+    }
+
+    const updatedContent = getDocsLinesFromDom(editorEl).join("\n");
+    savePageContentNow(updatedContent);
+    const lineIdx = getActiveLineIndex(editorEl);
+    renderDocsSurface(updatedContent, lineIdx);
+}
+
 function handleEditorKeyup(e) {
     if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
-    const textarea = document.getElementById("item-content");
+    const editorEl = document.getElementById("live-editor");
     const slashPopup = document.getElementById("slash-popup");
     const wikiPopup = document.getElementById("wikilink-popup");
-    if (!textarea || !slashPopup || !wikiPopup) return;
+    if (!editorEl || !slashPopup || !wikiPopup) return;
 
     if (e.key === "Escape") {
         hideSlashPopup();
@@ -1033,10 +1275,8 @@ function handleEditorKeyup(e) {
         return;
     }
 
-    const pos = textarea.selectionStart;
-    const textBefore = textarea.value.slice(0, pos);
+    const textBefore = getDocsTextBeforeCaret(editorEl);
 
-    // Check for '/' slash command at start of line or after whitespace
     const slashMatch = textBefore.match(/(?:^|\s)(\/[a-zA-Z0-9]*)$/);
     if (slashMatch) {
         const query = slashMatch[1].toLowerCase();
@@ -1046,7 +1286,7 @@ function handleEditorKeyup(e) {
         hideWikilinkPopup();
         if (matches.length > 0) {
             slashPopup.innerHTML = matches.map(m =>
-                `<div class="popup-item" onclick="event.stopPropagation(); applySlashCommand('${escapeHtmlAttr(m.cmd)}')"><strong>${escapeHtml(m.cmd)}</strong> — ${escapeHtml(m.label)}</div>`
+                `<div class="popup-item" onmousedown="event.preventDefault()" onclick="event.stopPropagation(); applySlashCommand('${escapeHtmlAttr(m.cmd)}')"><strong>${escapeHtml(m.cmd)}</strong> — ${escapeHtml(m.label)}</div>`
             ).join("");
             slashPopup.classList.remove("hidden");
             return;
@@ -1054,7 +1294,6 @@ function handleEditorKeyup(e) {
     }
     hideSlashPopup();
 
-    // Check for '[[' wikilink
     const wikiMatch = textBefore.match(/\[\[([^\]]*)$/);
     if (wikiMatch) {
         const query = wikiMatch[1].trim().toLowerCase();
@@ -1067,7 +1306,7 @@ function handleEditorKeyup(e) {
         );
         if (pages.length > 0) {
             wikiPopup.innerHTML = pages.slice(0, 8).map(p =>
-                `<div class="popup-item" onclick="event.stopPropagation(); insertWikilink('${escapeHtmlAttr(p.title)}')">${escapeHtml(p.title)}</div>`
+                `<div class="popup-item" onmousedown="event.preventDefault()" onclick="event.stopPropagation(); insertWikilink('${escapeHtmlAttr(p.title)}')">${escapeHtml(p.title)}</div>`
             ).join("");
             wikiPopup.classList.remove("hidden");
             return;
@@ -1078,38 +1317,19 @@ function handleEditorKeyup(e) {
 
 function applySlashCommand(cmdStr) {
     const cmdObj = SLASH_COMMANDS.find(c => c.cmd === cmdStr);
-    const textarea = document.getElementById("item-content");
+    const editorEl = document.getElementById("live-editor");
     hideSlashPopup();
-    if (!cmdObj || !textarea) return;
-
-    const pos = textarea.selectionStart;
-    const before = textarea.value.slice(0, pos);
-    const after = textarea.value.slice(pos);
-    const replacedBefore = before.replace(/\/[a-zA-Z0-9]*$/, cmdObj.snippet);
-
-    textarea.value = replacedBefore + after;
-    const newCursor = replacedBefore.length;
-    textarea.focus();
-    textarea.setSelectionRange(newCursor, newCursor);
-    handleEditorInput();
+    if (!cmdObj || !editorEl) return;
+    editorEl.focus();
+    replaceDocsTextBeforeCaret(editorEl, /\/[a-zA-Z0-9]*$/, cmdObj.snippet);
 }
 
 function insertWikilink(title) {
-    const textarea = document.getElementById("item-content");
+    const editorEl = document.getElementById("live-editor");
     hideWikilinkPopup();
-    if (!textarea) return;
-
-    const pos = textarea.selectionStart;
-    const before = textarea.value.slice(0, pos);
-    const after = textarea.value.slice(pos);
-    const insertion = `[[${title}]]`;
-    const replacedBefore = before.replace(/\[\[[^\]]*$/, insertion);
-
-    textarea.value = replacedBefore + after;
-    const newCursor = replacedBefore.length;
-    textarea.focus();
-    textarea.setSelectionRange(newCursor, newCursor);
-    handleEditorInput();
+    if (!editorEl) return;
+    editorEl.focus();
+    replaceDocsTextBeforeCaret(editorEl, /\[\[[^\]]*$/, `[[${title}]]`);
 }
 
 // --- Aliases ---
@@ -1388,5 +1608,309 @@ async function savePageReference() {
         showToast("Page reference created");
     } catch (e) {
         showToast("Error creating reference");
+    }
+}
+
+function getActiveLineIndex(editorEl) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editorEl) return -1;
+    let node = sel.anchorNode;
+    while (node && node !== editorEl) {
+        if (node.nodeType === Node.ELEMENT_NODE && node.dataset && node.dataset.lineIdx !== undefined) {
+            return Number(node.dataset.lineIdx);
+        }
+        node = node.parentNode;
+    }
+    return -1;
+}
+
+function serializeDocsSurface(editorEl) {
+    const lineEls = Array.from(editorEl.querySelectorAll("[data-line-idx]"))
+        .sort((a, b) => Number(a.dataset.lineIdx) - Number(b.dataset.lineIdx));
+    if (lineEls.length > 0) {
+        return lineEls.map(el => (el.dataset.raw !== undefined ? el.dataset.raw : el.innerText)).join("\n");
+    }
+    return editorEl.innerText.replace(/\u00a0/g, " ");
+}
+
+function getLineTextWithoutSublists(el) {
+    const clone = el.cloneNode(true);
+    clone.querySelectorAll("ul").forEach(sub => sub.remove());
+    clone.querySelectorAll("br").forEach(br => br.replaceWith("\n"));
+    return (clone.innerText || "").replace(/\u00a0/g, " ").replace(/\n+$/, "");
+}
+
+function getDocsLinesFromDom(editorEl) {
+    const blocks = Array.from(editorEl.querySelectorAll("h1, h2, blockquote, li, .checklist-row, [data-line-idx]"));
+    const leafBlocks = blocks.filter(el => !el.querySelector("h1, h2, blockquote, li, .checklist-row, [data-line-idx]"));
+
+    if (leafBlocks.length > 0) {
+        return leafBlocks.map(el => {
+            const rawText = getLineTextWithoutSublists(el);
+            const chk = el.querySelector('input[type="checkbox"]');
+            if (chk) {
+                const indent = ((el.dataset.raw || "").match(/^( *)/) || ["", ""])[1];
+                return `${indent}- [${chk.checked ? "x" : " "}] ${rawText.trim()}`;
+            }
+            if (el.tagName === "LI") {
+                const prefix = ((el.dataset.raw || "- ").match(/^( *[-*+]) +/) || ["", "-"])[1];
+                return `${prefix} ${rawText}`;
+            }
+            return rawText;
+        });
+    }
+
+    return (editorEl.innerText || "").replace(/\u00a0/g, " ").replace(/\r\n/g, "\n").split("\n");
+}
+
+function handleDocsEditorInput() {
+    if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
+    const editorEl = document.getElementById("live-editor");
+    if (!editorEl) return;
+
+    const lines = getDocsLinesFromDom(editorEl);
+    const nextContent = lines.join("\n");
+    savePageContentNow(nextContent);
+
+    // Only rebuild the DOM when the user just typed "- " / "* " / "+ " at the start of a line
+    let lineIdx = getActiveLineIndex(editorEl);
+    if (lineIdx < 0 || lineIdx >= lines.length) lineIdx = lines.length - 1;
+    if (lineIdx >= 0 && /^( *)[-*+] $/.test(lines[lineIdx])) {
+        renderDocsSurface(nextContent, lineIdx);
+    }
+}
+
+function handleDocsEditorKeydown(e) {
+    if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
+    const editorEl = document.getElementById("live-editor");
+    const item = state.data.items.find(i => i.id === state.data.activeItemId);
+    if (!editorEl || !item) return;
+
+    const lines = getDocsLinesFromDom(editorEl);
+    let lineIdx = getActiveLineIndex(editorEl);
+    if (lineIdx < 0 || lineIdx >= lines.length) lineIdx = lines.length - 1;
+    const currentLine = lines[lineIdx] ?? "";
+    const isMod = e.ctrlKey || e.metaKey;
+
+    // Client-side Undo (Ctrl/Cmd+Z) and Redo (Ctrl/Cmd+Shift+Z or Ctrl+Y)
+    if (isMod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        applyClientHistoryStep(e.shiftKey ? "redo" : "undo");
+        return;
+    }
+    if (isMod && !e.shiftKey && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        applyClientHistoryStep("redo");
+        return;
+    }
+
+    // Shift + Enter: insert a multi-line break inside the current line/bullet
+    if (e.key === "Enter" && e.shiftKey) {
+        e.preventDefault();
+        lines[lineIdx] = `${currentLine}\n`;
+        const updated = lines.join("\n");
+        savePageContentNow(updated);
+        renderDocsSurface(updated, lineIdx);
+        return;
+    }
+
+    // Tab / Shift+Tab: indent or outdent
+    const MAX_INDENT_LEVEL = 8;
+    const INDENT_UNIT = "  "; // 2 spaces per indent level -> max 16 leading spaces
+
+    if (e.key === "Tab") {
+        e.preventDefault();
+        const leadingSpacesMatch = currentLine.match(/^( *)/);
+        const leadingSpaces = leadingSpacesMatch ? leadingSpacesMatch[1].length : 0;
+        const currentLevel = Math.floor(leadingSpaces / INDENT_UNIT.length);
+
+        if (!e.shiftKey) {
+            if (currentLevel < MAX_INDENT_LEVEL) {
+                lines[lineIdx] = INDENT_UNIT + currentLine;
+            }
+        } else {
+            const spacesToRemove = Math.min(INDENT_UNIT.length, leadingSpaces);
+            lines[lineIdx] = currentLine.slice(spacesToRemove);
+        }
+
+        const updated = lines.join("\n");
+        const activeLineEl = editorEl.querySelector(`[data-line-idx="${lineIdx}"]`);
+        if (activeLineEl) {
+            activeLineEl.dataset.raw = lines[lineIdx];
+        }
+        savePageContentNow(updated);
+        renderDocsSurface(updated, lineIdx);
+        return;
+    }
+
+    // Enter on a bullet line
+    if (e.key === "Enter" && !e.shiftKey) {
+        const emptyBullet = currentLine.match(/^( *)([-*+])\s*$/);
+        if (emptyBullet) {
+            e.preventDefault();
+            lines[lineIdx] = emptyBullet[1];
+            const updated = lines.join("\n");
+            savePageContentNow(updated);
+            renderDocsSurface(updated, lineIdx);
+            return;
+        }
+
+        const activeBullet = currentLine.match(/^( *)([-*+])\s+(.*)$/);
+        if (activeBullet) {
+            e.preventDefault();
+            lines[lineIdx] = currentLine;
+            lines.splice(lineIdx + 1, 0, `${activeBullet[1]}${activeBullet[2]} `);
+            const updated = lines.join("\n");
+            savePageContentNow(updated);
+            renderDocsSurface(updated, lineIdx + 1);
+        }
+        return;
+    }
+
+    // Backspace on an empty bullet line
+    if (e.key === "Backspace" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        const emptyBullet = currentLine.match(/^( *)([-*+])\s*$/);
+        if (emptyBullet) {
+            e.preventDefault();
+            lines[lineIdx] = emptyBullet[1];
+            const updated = lines.join("\n");
+            savePageContentNow(updated);
+            renderDocsSurface(updated, lineIdx);
+        }
+    }
+}
+
+function renderDocsSurface(content, activeLineIdx = -1) {
+    const editorEl = document.getElementById("live-editor");
+    if (!editorEl) return;
+
+    const lines = (content || "").split("\n");
+    const formatInline = (text) =>
+    escapeHtml(text)
+        .replace(/\n/g, "<br>")
+        .replace(
+            /\[\[(.*?)\]\]/g,
+            (_, p) => `<span class="wiki-link" contenteditable="false" onclick="event.stopPropagation(); navigateToPage('${escapeHtmlAttr(p.trim())}')">[[${p.trim()}]]</span>`
+        );
+
+    const out = [];
+    const listStack = [];
+
+    const closeListsAboveIndent = (targetIndent) => {
+        while (listStack.length > 0 && listStack[listStack.length - 1].indent > targetIndent) {
+            const top = listStack.pop();
+            out.push("</ul>");
+            if (top.hasSublist) out.push("</li>");
+        }
+    };
+
+    const closeAllLists = () => closeListsAboveIndent(-1);
+
+    lines.forEach((line, idx) => {
+        if (/^\s*(-|\*|\d+\.)?\s*\[ \]/.test(line)) {
+            closeAllLists();
+            const body = formatInline(line.replace(/^\s*(-|\*|\d+\.)?\s*\[ \]\s*/, ""));
+            out.push(`<div class="checklist-row" data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}"><input type="checkbox" onchange="toggleChecklistLine(${idx}, true)" /> <span>${body}</span></div>`);
+            return;
+        }
+        if (/^\s*(-|\*|\d+\.)?\s*\[x\]/i.test(line)) {
+            closeAllLists();
+            const body = formatInline(line.replace(/^\s*(-|\*|\d+\.)?\s*\[x\]\s*/i, ""));
+            out.push(`<div class="checklist-row checked" data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}"><input type="checkbox" checked onchange="toggleChecklistLine(${idx}, false)" /> <del style="color:#888;">${body}</del></div>`);
+            return;
+        }
+
+        const bulletMatch = line.replace(/\t/g, "  ").match(/^( *)([-*+])(?: +(.*))?$/);
+        if (bulletMatch) {
+            const indent = bulletMatch[1].length;
+            const rawBody = bulletMatch[3] || "";
+            const itemHtml = rawBody ? formatInline(rawBody) : "<br>";
+
+            if (listStack.length === 0) {
+                out.push('<ul class="wiki-bullet-list">');
+                listStack.push({ indent, hasSublist: false });
+                out.push(`<li data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}">${itemHtml}</li>`);
+                return;
+            }
+
+            const top = listStack[listStack.length - 1];
+            if (indent > top.indent) {
+                const prevLiIdx = out.lastIndexOf("</li>");
+                if (prevLiIdx !== -1) out.splice(prevLiIdx, 1);
+                top.hasSublist = true;
+                out.push('<ul class="wiki-bullet-list wiki-sublist">');
+                listStack.push({ indent, hasSublist: false });
+                out.push(`<li data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}">${itemHtml}</li>`);
+            } else if (indent < top.indent) {
+                closeListsAboveIndent(indent);
+                out.push(`<li data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}">${itemHtml}</li>`);
+            } else {
+                out.push(`<li data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}">${itemHtml}</li>`);
+            }
+            return;
+        }
+
+        closeAllLists();
+
+        const esc = formatInline(line);
+        if (/^#\s+(.*)/.test(line)) {
+            out.push(`<h1 data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}" style="font-size: 18px; font-weight:700; margin: 12px 0 6px 0; border-bottom: 1px solid #eee; padding-bottom: 4px;">${esc.replace(/^#\s+/, "")}</h1>`);
+        } else if (/^##\s+(.*)/.test(line)) {
+            out.push(`<h2 data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}" style="font-size: 15px; font-weight:700; margin: 10px 0 4px 0;">${esc.replace(/^##\s+/, "")}</h2>`);
+        } else if (/^>\s+(.*)/.test(line)) {
+            out.push(`<blockquote data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}" style="border-left: 3px solid var(--border-dark); padding-left: 8px; color: var(--text-muted); margin: 6px 0;">${esc.replace(/^>\s+/, "")}</blockquote>`);
+        } else {
+            out.push(`<div data-line-idx="${idx}" data-raw="${escapeHtmlAttr(line)}" style="min-height: 18px; margin-bottom: 4px;">${esc || "<br>"}</div>`);
+        }
+    });
+
+    closeAllLists();
+    editorEl.innerHTML = out.join("\n") || '<div data-line-idx="0" data-raw=""><br></div>';
+
+    if (activeLineIdx >= 0) {
+        const target = editorEl.querySelector(`[data-line-idx="${activeLineIdx}"]`);
+        if (target) {
+            const range = document.createRange();
+            range.selectNodeContents(target);
+            range.collapse(false);
+            const sel = window.getSelection();
+            sel.removeAllRanges();
+            sel.addRange(range);
+        }
+    }
+}
+
+function handleDocsEditorClick(e) {
+    if (!state.auth.profile?.approved || !state.data.activeItemId || state.ui.currentMode === "view") return;
+    if (e.target.closest(".wiki-link") || e.target.tagName === "INPUT") return;
+}
+
+function isCaretAtStartOfLineText(editorEl, lineIdx, lineText) {
+    const sel = window.getSelection();
+    if (!sel || !sel.rangeCount || !editorEl) return false;
+    const lineEl = editorEl.querySelector(`[data-line-idx="${lineIdx}"]`);
+    if (!lineEl) return false;
+
+    const clone = lineEl.cloneNode(true);
+    clone.querySelectorAll("ul").forEach(sub => sub.remove());
+    const fullLineText = (clone.innerText || "").replace(/\u00a0/g, " ").replace(/\n+$/, "");
+
+    const beforeRange = sel.getRangeAt(0).cloneRange();
+    beforeRange.collapse(true);
+    beforeRange.setStart(lineEl, 0);
+    const beforeLen = beforeRange.toString().replace(/\u00a0/g, " ").length;
+
+    const markerMatch = lineText.match(/^( *[-*+] +)/);
+    const markerLen = markerMatch ? markerMatch[1].length : 0;
+    return beforeLen <= markerLen || beforeLen >= fullLineText.length;
+}
+
+
+function handleDocsEditorKeyup(e) {
+    if (e.key === "Escape") {
+        hideSlashPopup();
+        hideWikilinkPopup();
+        const item = state.data.items.find(i => i.id === state.data.activeItemId);
+        if (item) renderDocsSurface(item.content || "", -1);
     }
 }

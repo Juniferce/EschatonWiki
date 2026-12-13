@@ -150,6 +150,10 @@ main { flex: 1; display: flex; flex-direction: column; background-color: var(--b
 
 /* Rendered View Mode */
 .rendered-view { flex: 1; min-height: 240px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.6; color: var(--text-primary); user-select: text; }
+.rendered-view ul.wiki-bullet-list { margin: 4px 0 8px 0; padding-left: 22px; list-style-type: disc;}
+.rendered-view ul.wiki-sublist { margin: 2px 0 4px 0; padding-left: 20px; list-style-type: circle;}
+.rendered-view ul.wiki-sublist ul.wiki-sublist { list-style-type: square;}
+.rendered-view li { margin-bottom: 3px; line-height: 1.5; }
 .wiki-link { color: var(--text-primary); font-weight: 600; text-decoration: underline; cursor: pointer; background-color: #f3f4f6; padding: 1px 4px; border-radius: 2px; }
 .wiki-link:hover { background-color: var(--bg-active); }
 .checklist-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
@@ -192,3 +196,120 @@ main { flex: 1; display: flex; flex-direction: column; background-color: var(--b
 .user-table th { background-color: var(--bg-secondary); font-weight: 600; }
 .toast { position: fixed; bottom: 16px; right: 16px; background-color: var(--text-primary); color: var(--bg-primary); padding: 8px 12px; border-radius: 3px; font-size: 12px; z-index: 200; }
 .hidden { display: none !important; }
+
+.edit-split-wrap {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    flex: 1;
+    min-height: 240px;
+}
+
+.live-preview-pane {
+    border-left: 1px solid var(--border-color);
+    padding-left: 16px;
+    overflow-y: auto;
+}
+
+@media (max-width: 900px) {
+    .edit-split-wrap {
+        grid-template-columns: 1fr;
+    }
+    .live-preview-pane {
+        border-left: none;
+        border-top: 1px solid var(--border-color);
+        padding-left: 0;
+        padding-top: 12px;
+    }
+}
+
+.rendered-view ul.wiki-bullet-list {
+    margin: 4px 0 8px 0;
+    padding-left: 22px;
+    list-style-type: disc;
+}
+
+.rendered-view ul.wiki-sublist {
+    margin: 2px 0 4px 0;
+    padding-left: 20px;
+    list-style-type: circle;
+}
+
+.rendered-view ul.wiki-sublist ul.wiki-sublist {
+    list-style-type: square;
+}
+
+.rendered-view li {
+    margin-bottom: 3px;
+    line-height: 1.5;
+}
+
+.docs-live-editor {
+    outline: none;
+    white-space: normal;
+}
+
+.rendered-view ul.wiki-bullet-list {
+    margin: 4px 0 8px 0;
+    padding-left: 22px;
+    list-style-type: disc;
+}
+
+.rendered-view ul.wiki-sublist {
+    margin: 2px 0 4px 0;
+    padding-left: 20px;
+    list-style-type: circle;
+}
+
+.rendered-view ul.wiki-sublist ul.wiki-sublist {
+    list-style-type: square;
+}
+
+.rendered-view li {
+    margin-bottom: 3px;
+    line-height: 1.5;
+}
+
+.rendered-view li,
+.docs-live-editor li {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+}
+
+/* Levels 1 through 8 of nested bullets */
+.rendered-view ul ul,
+.docs-live-editor ul ul {
+    margin: 2px 0 4px 0;
+    padding-left: 18px;
+    list-style-type: circle;
+}
+
+.rendered-view ul ul ul,
+.docs-live-editor ul ul ul {
+    list-style-type: square;
+}
+
+.rendered-view ul ul ul ul,
+.docs-live-editor ul ul ul ul {
+    list-style-type: disc;
+}
+
+.rendered-view ul ul ul ul ul,
+.docs-live-editor ul ul ul ul ul {
+    list-style-type: circle;
+}
+
+.rendered-view ul ul ul ul ul ul,
+.docs-live-editor ul ul ul ul ul ul {
+    list-style-type: square;
+}
+
+.rendered-view ul ul ul ul ul ul ul,
+.docs-live-editor ul ul ul ul ul ul ul {
+    list-style-type: disc;
+}
+
+.rendered-view ul ul ul ul ul ul ul ul,
+.docs-live-editor ul ul ul ul ul ul ul ul {
+    list-style-type: circle;
+}

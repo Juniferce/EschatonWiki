@@ -2380,7 +2380,7 @@ function handleEditorKeyup(e) {
         return;
     }
 
-    const textBefore = getDocsTextBeforeCaret(editorEl);
+    const textBefore = getDocsTextBeforeCaret(editorEl);//
 
     const slashMatch = textBefore.match(/(?:^|\s)(\/[a-zA-Z0-9]*)$/);
     if (slashMatch) {
